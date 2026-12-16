@@ -1,0 +1,40 @@
+name: Release backoff build
+
+on:
+  push:
+    tags:
+      - "v*-backoff.*"
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: 'go.mod'
+      - name: Install GoReleaser
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.13.1
+          install-only: true
+      - name: Build release binaries
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: script/release --local "$TAG_NAME" --platform linux
+      - name: Write checksums
+        working-directory: dist
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: sha256sum gh_*.tar.gz gh_*.deb gh_*.rpm > "gh_${TAG_NAME#v}_checksums.txt"
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: gh release create "$TAG_NAME" --target "$GITHUB_SHA" --generate-notes dist/gh_*
