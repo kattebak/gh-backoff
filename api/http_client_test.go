@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -771,7 +770,8 @@ func TestNewCachedHTTPClientWithStatuses(t *testing.T) {
 }
 
 func TestNewHTTPClientRoutesOverConfiguredUnixSocket(t *testing.T) {
-	socketPath := filepath.Join(t.TempDir(), "gh.sock")
+	t.Chdir(t.TempDir())
+	socketPath := "gh.sock"
 	listener, err := net.Listen("unix", socketPath)
 	require.NoError(t, err)
 	var gotHost string

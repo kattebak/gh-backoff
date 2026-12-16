@@ -162,7 +162,7 @@ func TestRateLimit403RemainingZeroWaitsForReset(t *testing.T) {
 func TestRateLimitSecondaryLimitBodyDoublesAndGivesUp(t *testing.T) {
 	f := useFakeTime(t, 5*time.Second)
 	refused := scriptedResponse{status: 403, body: secondaryLimitBody}
-	last := scriptedResponse{status: 403, body: `{"message":"secondary rate limit, attempt 5"}`}
+	last := scriptedResponse{status: 403, body: `{"message":"secondary rate limit, attempt 5","padding":"` + strings.Repeat("abcdefghij", 10_000) + `"}`}
 	s := newRateLimitServer(t, refused, refused, refused, refused, last)
 	var log bytes.Buffer
 
@@ -346,9 +346,11 @@ var origSleepForTest = sleep
 
 func TestRateLimitDeadlineBeforeWakeReturnsRefusal(t *testing.T) {
 	f := useFakeTime(t, 5*time.Second)
+	deadline := time.Now().Add(time.Hour)
+	f.now = deadline.Add(-10 * time.Second)
 	s := newRateLimitServer(t, scriptedResponse{status: 429, headers: map[string]string{"Retry-After": "30"}, body: "refused"})
 	client := newRateLimitClient(t, s, nil)
-	ctx, cancel := context.WithDeadline(context.Background(), fakeStart.Add(10*time.Second))
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, "GET", s.url+"/repos/o/r", nil)
@@ -376,4 +378,26 @@ func TestRateLimitLogLineFormat(t *testing.T) {
 	doGet(t, newRateLimitClient(t, s, &log), s.url)
 
 	assert.Equal(t, fmt.Sprintf("gh: rate limited by 127.0.0.1; retry 1 of 4 at %s (in 35s)\n", fakeStart.Add(35*time.Second).Format(time.RFC3339)), log.String())
+}
+
+func TestRateLimitTruncatedBodyReturnsResponse(t *testing.T) {
+	f := useFakeTime(t, 5*time.Second)
+	s := newRateLimitServer(t, scriptedResponse{
+		status:  403,
+		headers: map[string]string{"Content-Length": "1000"},
+		body:    `{"message":"Resource not`,
+	})
+
+	req, err := http.NewRequest("GET", s.url+"/repos/o/r", nil)
+	require.NoError(t, err)
+	res, err := newRateLimitClient(t, s, nil).Do(req)
+	require.NoError(t, err)
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+
+	assert.Equal(t, 403, res.StatusCode)
+	assert.Equal(t, `{"message":"Resource not`, string(body))
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Len(t, s.received(), 1)
+	assert.Empty(t, f.waits)
 }
