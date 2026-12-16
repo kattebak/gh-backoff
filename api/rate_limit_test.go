@@ -385,7 +385,7 @@ func TestRateLimitTruncatedBodyReturnsResponse(t *testing.T) {
 	s := newRateLimitServer(t, scriptedResponse{
 		status:  403,
 		headers: map[string]string{"Content-Length": "1000"},
-		body:    `{"message":"Resource not`,
+		body:    `{"message":"You have exceeded a secondary rate limit`,
 	})
 
 	req, err := http.NewRequest("GET", s.url+"/repos/o/r", nil)
@@ -396,8 +396,40 @@ func TestRateLimitTruncatedBodyReturnsResponse(t *testing.T) {
 	body, err := io.ReadAll(res.Body)
 
 	assert.Equal(t, 403, res.StatusCode)
-	assert.Equal(t, `{"message":"Resource not`, string(body))
+	assert.Equal(t, `{"message":"You have exceeded a secondary rate limit`, string(body))
 	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
 	assert.Len(t, s.received(), 1)
 	assert.Empty(t, f.waits)
+}
+
+func TestRateLimitUnreplayableRequestDoesNotReadStalledBody(t *testing.T) {
+	useFakeTime(t, 5*time.Second)
+	release := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, "{")
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	t.Cleanup(ts.Close)
+	t.Cleanup(func() { close(release) })
+	client := newRateLimitClient(t, &rateLimitServer{url: ts.URL}, nil)
+
+	req, err := http.NewRequest("POST", ts.URL+"/graphql", io.NopCloser(strings.NewReader("{}")))
+	require.NoError(t, err)
+	done := make(chan *http.Response, 1)
+	go func() {
+		res, err := client.Do(req)
+		assert.NoError(t, err)
+		done <- res
+	}()
+
+	select {
+	case res := <-done:
+		require.NotNil(t, res)
+		assert.Equal(t, 403, res.StatusCode)
+		res.Body.Close()
+	case <-time.After(5 * time.Second):
+		t.Fatal("headers were not returned while the body stalled")
+	}
 }

@@ -64,7 +64,7 @@ func (t *rateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error
 			return nil, err
 		}
 
-		if !isRateLimited(res) || !replayable || retry > rateLimitMaxRetries {
+		if !replayable || retry > rateLimitMaxRetries || !isRateLimited(res) {
 			return res, nil
 		}
 
@@ -111,7 +111,8 @@ func cloneForResend(req *http.Request) (*http.Request, error) {
 }
 
 // isRateLimited reports whether res is a GitHub rate limit refusal. When it inspects the body, it puts the peeked
-// bytes back in front of the unread rest, so the caller reads exactly what the server sent.
+// bytes back in front of the unread rest, so the caller reads exactly what the server sent. A body that fails to read
+// never counts as a refusal, so the caller sees the response and its read error.
 func isRateLimited(res *http.Response) bool {
 	if res.StatusCode == http.StatusTooManyRequests {
 		return true
@@ -124,12 +125,14 @@ func isRateLimited(res *http.Response) bool {
 		if hasLimitHeader {
 			return true
 		}
-		return strings.Contains(strings.ToLower(string(peekBody(res))), secondaryRateLimit)
+		peek, ok := peekBody(res)
+		return ok && strings.Contains(strings.ToLower(string(peek)), secondaryRateLimit)
 	case http.StatusOK:
 		if !hasLimitHeader {
 			return false
 		}
-		return hasGraphQLRateLimitError(peekBody(res))
+		peek, ok := peekBody(res)
+		return ok && hasGraphQLRateLimitError(peek)
 	}
 	return false
 }
@@ -152,9 +155,9 @@ func hasGraphQLRateLimitError(body []byte) bool {
 	return false
 }
 
-// peekBody returns up to the first 64 KiB of the body. A read error is replayed to the caller after the peeked
-// bytes, so a truncated body fails where it would have failed without the peek.
-func peekBody(res *http.Response) []byte {
+// peekBody returns up to the first 64 KiB of the body, and false when reading it failed. A read error is replayed to
+// the caller after the peeked bytes, so a truncated body fails where it would have failed without the peek.
+func peekBody(res *http.Response) ([]byte, bool) {
 	peek, err := io.ReadAll(io.LimitReader(res.Body, rateLimitPeekBytes))
 	var rest io.Reader = res.Body
 	if err != nil {
@@ -164,7 +167,7 @@ func peekBody(res *http.Response) []byte {
 		Reader: io.MultiReader(bytes.NewReader(peek), rest),
 		Closer: res.Body,
 	}
-	return peek
+	return peek, err == nil
 }
 
 type errReader struct {
