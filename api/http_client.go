@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -16,6 +18,7 @@ import (
 	"github.com/cli/cli/v2/utils"
 	ghAPI "github.com/cli/go-gh/v2/pkg/api"
 	ghauth "github.com/cli/go-gh/v2/pkg/auth"
+	ghConfig "github.com/cli/go-gh/v2/pkg/config"
 )
 
 // config is the token source used to authenticate requests. It uses primitive types so packages outside
@@ -70,6 +73,7 @@ func NewHTTPClient(opts HTTPClientOptions) (*http.Client, error) {
 		AuthToken:          "none",
 		LogIgnoreEnv:       true,
 		SkipDefaultHeaders: opts.SkipDefaultHeaders,
+		Transport:          newRateLimitTransport(baseTransport(), opts.Log),
 	}
 
 	debugEnabled, debugValue := utils.IsDebugEnabled()
@@ -116,6 +120,34 @@ func NewHTTPClient(opts HTTPClientOptions) (*http.Client, error) {
 	}
 
 	return client, nil
+}
+
+// baseTransport is the innermost transport of a gh API client. Supplying a Transport stops go-gh from reading the
+// http_unix_socket setting, so it is read here instead.
+func baseTransport() http.RoundTripper {
+	cfg, _ := ghConfig.Read(nil)
+	if cfg == nil {
+		return http.DefaultTransport
+	}
+	socket, _ := cfg.Get([]string{"http_unix_socket"})
+	if socket == "" {
+		return http.DefaultTransport
+	}
+	return newUnixSocketTransport(socket)
+}
+
+// newUnixSocketTransport routes every request over the unix socket at socketPath, as go-gh does for the
+// http_unix_socket setting when no Transport is supplied.
+func newUnixSocketTransport(socketPath string) http.RoundTripper {
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", socketPath)
+	}
+	return &http.Transport{
+		DialContext:       dial,
+		DialTLSContext:    dial,
+		DisableKeepAlives: true,
+	}
 }
 
 // ExternalHTTPClientOptions holds options for creating an external HTTP client.

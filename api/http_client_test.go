@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/MakeNowJust/heredoc"
 	"github.com/cli/cli/v2/pkg/auth"
 	"github.com/cli/cli/v2/pkg/iostreams"
+	ghConfig "github.com/cli/go-gh/v2/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -766,4 +768,33 @@ func TestNewCachedHTTPClientWithStatuses(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNewHTTPClientRoutesOverConfiguredUnixSocket(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "gh.sock")
+	listener, err := net.Listen("unix", socketPath)
+	require.NoError(t, err)
+	var gotHost string
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	origRead := ghConfig.Read
+	t.Cleanup(func() { ghConfig.Read = origRead })
+	ghConfig.Read = func(*ghConfig.Config) (*ghConfig.Config, error) {
+		return ghConfig.ReadFromString("http_unix_socket: " + socketPath), nil
+	}
+
+	client, err := NewHTTPClient(HTTPClientOptions{})
+	require.NoError(t, err)
+
+	res, err := client.Get("http://socket.example/repos/o/r")
+	require.NoError(t, err)
+	res.Body.Close()
+
+	assert.Equal(t, http.StatusNoContent, res.StatusCode)
+	assert.Equal(t, "socket.example", gotHost)
 }
